@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Heimdall",
+        "description": "Create a token in Heimdall under Settings → MCP with the scopes fleet, alerts and uptime.",
+        "data": {
+          "hub_url": "Hub URL",
+          "token": "MCP token",
+          "verify_ssl": "Verify TLS certificate"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Heimdall token rejected",
+        "description": "The hub no longer accepts this token. Create a new one under Settings → MCP and paste it here.",
+        "data": {
+          "token": "MCP token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the hub.",
+      "invalid_auth": "The hub rejected the token.",
+      "missing_scope": "The token needs the fleet scope (and alerts and uptime for full use).",
+      "unknown": "Unexpected response from the hub."
+    },
+    "abort": {
+      "already_configured": "This hub is already configured.",
+      "reauth_successful": "Token updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Poll interval (seconds)",
+          "include_uptime": "Create sensors for uptime checks"
+        }
+      }
+    }
+  }
+}
