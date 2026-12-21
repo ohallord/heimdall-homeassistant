@@ -14,6 +14,11 @@ It asks for what it needs (or reads them from the environment):
     HEIMDALL_TOKEN    Heimdall MCP token (Heimdall -> Settings -> MCP -> Create token,
                       scopes fleet, alerts, uptime)
     NOTIFY_SERVICE    Optional, for example notify.mobile_app_pixel_9
+    ADD_TO_VIEWS      Optional, view numbers from the list the script prints, e.g. 1,3
+
+It can also put a Heimdall summary card at the top of views you pick on your existing
+dashboards. Each dashboard it changes is backed up to heimdall-backup-<dashboard>.json
+in the current directory first.
 
 Tokens are only sent to Home Assistant; nothing is written to disk.
 Re-running is safe: an existing Heimdall entry is reused, and the automations and the
@@ -385,6 +390,97 @@ def dashboard(entities: list[str]) -> dict[str, Any]:
     }
 
 
+FLEET_LINK = f"/{DASHBOARD_PATH}/fleet"
+
+
+def summary_cards(entities: list[str]) -> list[dict[str, Any]]:
+    order = ("connected", "open_alerts", "open_critical_alerts", "critical_findings")
+    hub = [
+        e
+        for suffix in order
+        for e in entities
+        if e.startswith(("binary_sensor.heimdall_hub_", "sensor.heimdall_hub_")) and e.endswith(suffix)
+    ]
+    cards: list[dict[str, Any]] = [{"type": "tile", "entity": e} for e in dict.fromkeys(hub)]
+    cards.append(
+        {
+            "type": "button",
+            "name": "Open Heimdall",
+            "icon": "mdi:shield-eye",
+            "show_state": False,
+            "tap_action": {"action": "navigate", "navigation_path": FLEET_LINK},
+        }
+    )
+    return cards
+
+
+def _is_ours(node: Any) -> bool:
+    """True if a card or section links to the Heimdall dashboard (so re-runs replace it)."""
+    return FLEET_LINK in json.dumps(node)
+
+
+def add_to_view(view: dict[str, Any], entities: list[str]) -> str:
+    cards = summary_cards(entities)
+    kind = view.get("type", "masonry")
+    if kind == "panel":
+        return "skipped (panel views hold a single card)"
+    if kind == "sections":
+        sections = [s for s in view.get("sections", []) if not _is_ours(s)]
+        sections.insert(0, {"type": "grid", "cards": [{"type": "heading", "heading": "Heimdall", "icon": "mdi:shield-eye"}, *cards]})
+        view["sections"] = sections
+    else:
+        existing = [c for c in view.get("cards", []) if not _is_ours(c)]
+        existing.insert(0, {"type": "grid", "title": "Heimdall", "columns": 2, "square": False, "cards": cards})
+        view["cards"] = existing
+    return "added"
+
+
+def add_to_existing_views(ws: HAWebSocket, entities: list[str]) -> None:
+    dashboards = [{"url_path": None, "title": "Overview (default)"}] + [
+        d for d in ws.call("lovelace/dashboards/list") or [] if d.get("url_path") != DASHBOARD_PATH
+    ]
+    choices: list[tuple[dict[str, Any], dict[str, Any], int]] = []
+    configs: dict[str | None, dict[str, Any]] = {}
+    for d in dashboards:
+        try:
+            config = ws.call("lovelace/config", url_path=d["url_path"])
+        except RuntimeError:
+            continue
+        if not isinstance(config, dict) or d.get("mode") == "yaml":
+            continue
+        configs[d["url_path"]] = config
+        for i, view in enumerate(config.get("views", [])):
+            choices.append((d, config, i))
+    if not choices:
+        print("    No editable dashboards found (auto-generated or YAML dashboards can't be edited by script).")
+        return
+
+    print("    Add a Heimdall summary card to which views?")
+    for n, (d, config, i) in enumerate(choices, 1):
+        view = config["views"][i]
+        name = view.get("title") or view.get("path") or f"view {i + 1}"
+        print(f"      {n}. {d.get('title') or d['url_path']} -> {name}")
+    raw = os.environ.get("ADD_TO_VIEWS") or input("    Numbers separated by commas (Enter to skip): ")
+    picked = {int(x) for x in raw.replace(" ", "").split(",") if x.isdigit() and 1 <= int(x) <= len(choices)}
+    if not picked:
+        print("    Skipped.")
+        return
+
+    touched: set[str | None] = set()
+    for n in sorted(picked):
+        d, config, i = choices[n - 1]
+        if d["url_path"] not in touched:
+            backup = f"heimdall-backup-{d['url_path'] or 'overview'}.json"
+            with open(backup, "w", encoding="utf-8") as fh:
+                json.dump(config, fh, indent=2)
+            print(f"    Backed up {d.get('title')} to {os.path.abspath(backup)}")
+            touched.add(d["url_path"])
+        view = config["views"][i]
+        print(f"    {view.get('title') or view.get('path')}: {add_to_view(view, entities)}")
+    for url_path in touched:
+        ws.call("lovelace/config/save", url_path=url_path, config=configs[url_path])
+
+
 def ensure_dashboard(url: str, token: str, entities: list[str]) -> None:
     ws = HAWebSocket(url, token)
     try:
@@ -403,9 +499,10 @@ def ensure_dashboard(url: str, token: str, entities: list[str]) -> None:
             )
             print("    Dashboard created.")
         ws.call("lovelace/config/save", url_path=DASHBOARD_PATH, config=dashboard(entities))
+        print(f"    {url.rstrip('/')}{FLEET_LINK}")
+        add_to_existing_views(ws, entities)
     finally:
         ws.close()
-    print(f"    {url.rstrip('/')}/{DASHBOARD_PATH}/fleet")
 
 
 def main() -> None:
